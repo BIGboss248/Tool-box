@@ -22,6 +22,51 @@ The dashboard is exposed via HTTPS with Basic Authentication (never exposed unau
 - **Resolver**: Set `TRAEFIK_DASHBOARD_CERTRESOLVER` to `myresolver` (HTTP-01) or `cloudflare_resolver` (DNS-01).
 - **Authentication**: Set `TRAEFIK_BASIC_AUTH_USERS` in `.env` using htpasswd (`htpasswd -nb user password`). Remember to double dollar signs (`$$`) to prevent docker compose interpolation issues.
 
+## Log Retention & Disk Caps
+
+Two independent limits keep logs from filling the disk. Neither needs a manual cleanup job.
+
+### 1. Docker (container stdout/stderr)
+Every service in `docker-compose.yml` shares one `logging` block (`x-logging` anchor) using the `json-file` driver:
+
+```yaml
+x-logging: &default-logging
+  driver: ${DOCKER_LOG_DRIVER:-json-file}
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-3}"
+```
+
+- Caps Traefik's own application log (it writes to stdout, not to `./logs`), plus CrowdSec, Jaeger and Prometheus output.
+- Worst case per container ≈ `DOCKER_LOG_MAX_SIZE × DOCKER_LOG_MAX_FILE` (30 MB with defaults).
+- Tune with `DOCKER_LOG_MAX_SIZE` / `DOCKER_LOG_MAX_FILE` in `.env`, then apply with `make restart` (containers must be recreated for the driver options to take effect).
+
+### 2. Traefik access log (`./logs/access.log`)
+Traefik has no built-in rotation, and this file is also read by CrowdSec (`crowdsec/acquis.yaml`), so it is rotated on the host instead:
+
+```bash
+make setup-logrotate
+```
+
+This writes `/etc/logrotate.d/traefik`:
+
+```
+/path/to/traefik/logs/access.log {
+    size 50M
+    rotate 3
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
+```
+
+- Rotation happens when the daily logrotate run finds the file above `TRAEFIK_ACCESS_LOG_MAX_SIZE` (default `50M`), keeping `TRAEFIK_ACCESS_LOG_BACKUPS` gzipped backups (default `3`).
+- `copytruncate` is used because Traefik cannot be signalled to reopen its log file; CrowdSec's tailer detects the truncation and keeps following the same file.
+- Force an immediate rotation of an already large log: `sudo logrotate -f /etc/logrotate.d/traefik`.
+- Check current usage: `make logs-size`.
+
 ## TLS Certificate Resolvers
 
 Traefik is configured with two certificate resolvers:
@@ -44,6 +89,7 @@ The Makefile includes individual idempotent setup targets as well as an automate
 | `make setup-all` | Runs all setup targets sequentially, checking and skipping tasks already completed. |
 | `make setup-firewall` | Opens ports 80/443 in `iptables` and persists rules with `netfilter-persistent` / `iptables-save`. |
 | `make setup-certs` | Ensures `acme.json` exists with required `600` permissions. |
+| `make setup-logrotate` | Installs `/etc/logrotate.d/traefik` so `./logs/access.log` is rotated by size and capped on disk. |
 | `make setup-auth` | Configures dashboard Basic Auth username & password using bcrypt/htpasswd (escapes `$$` for compose). |
 | `make setup-acme` | Sets ACME registration email or allows skipping. |
 | `make setup-cloudflare` | Configures Cloudflare DNS API token or allows skipping. |
@@ -63,6 +109,7 @@ The Makefile includes individual idempotent setup targets as well as an automate
 | `make captcha-test`   | Adds a test 4-hour `captcha` decision for an IP (`make captcha-test IP=x.x.x.x`). |
 | `make crowdsec-unban` | Removes active ban/captcha decisions for an IP interactively or via `make crowdsec-unban IP=x.x.x.x` (alias: `make unban`). |
 | `make logs-crowdsec` | Follows live logs from the CrowdSec container. |
+| `make logs-size` | Prints disk usage of `./logs` and of the Docker stdout logs of every container. |
 | `make install-traefik` | Runs `setup-all` and launches Traefik with `docker compose up -d`. |
 
 ## CrowdSec Intrusion Prevention (IPS), Behind-Proxy & Captcha Remediation

@@ -1,10 +1,20 @@
 #kics-scan disable=d6355c88-1e8d-49e9-b2f2-f8a1ca12c75b,1c1325ff-831d-43a1-973e-839ae57dfcc0
+
+# Shared Docker log rotation (stdout/stderr of every container below).
+# Caps disk usage at roughly max-size x max-file per container (30 MB with defaults).
+x-logging: &default-logging
+  driver: ${DOCKER_LOG_DRIVER:-json-file}
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-3}"
+
 services:
   traefik:
     image: ${TRAEFIK_IMAGE:-traefik:latest}
     container_name: traefik
     hostname: traefik
     restart: unless-stopped
+    logging: *default-logging
     command:
       # Healthcheck
       - "--ping=true"
@@ -152,6 +162,7 @@ services:
     container_name: crowdsec
     hostname: crowdsec
     restart: unless-stopped
+    logging: *default-logging
     profiles:
       - crowdsec
     environment:
@@ -174,6 +185,7 @@ services:
     container_name: jaeger
     hostname: jaeger
     restart: unless-stopped
+    logging: *default-logging
     profiles:
       - tracing
     environment:
@@ -190,6 +202,7 @@ services:
     container_name: prometheus
     hostname: prometheus
     restart: unless-stopped
+    logging: *default-logging
     profiles:
       - metrics
     command:

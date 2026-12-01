@@ -1,6 +1,6 @@
 SHELL = /bin/bash
 
-.PHONY: help check-docker setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec install-traefik restart reload-if-running
+.PHONY: help check-docker setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec logs-size install-traefik restart reload-if-running
 
 # Color definitions
 CLR_RESET   = \033[0m
@@ -18,6 +18,7 @@ help:
 	@echo -e "  $(CLR_GREEN)make setup-all$(CLR_RESET)          - Run end-to-end interactive setup (skips already configured steps)"
 	@echo -e "  $(CLR_GREEN)make setup-firewall$(CLR_RESET)     - Open ports 80/443 in iptables & save persistently"
 	@echo -e "  $(CLR_GREEN)make setup-certs$(CLR_RESET)        - Initialize acme.json with secure 600 permissions"
+	@echo -e "  $(CLR_GREEN)make setup-logrotate$(CLR_RESET)      - Cap ./logs/access.log growth via /etc/logrotate.d/traefik (daily size-based rotation)"
 	@echo -e "  $(CLR_GREEN)make setup-auth$(CLR_RESET)         - Configure dashboard username & password (htpasswd)"
 	@echo -e "  $(CLR_GREEN)make setup-acme$(CLR_RESET)         - Configure Let's Encrypt / ACME email (allows skipping)"
 	@echo -e "  $(CLR_GREEN)make setup-cloudflare$(CLR_RESET)   - Configure Cloudflare API DNS Token (allows skipping)"
@@ -37,6 +38,7 @@ help:
 	@echo -e "  $(CLR_GREEN)make captcha-test$(CLR_RESET)       - Trigger a test Captcha challenge for an IP (make captcha-test IP=x.x.x.x)"
 	@echo -e "  $(CLR_GREEN)make crowdsec-unban$(CLR_RESET)     - Remove ban/captcha decisions for an IP (make crowdsec-unban IP=x.x.x.x)"
 	@echo -e "  $(CLR_GREEN)make logs-crowdsec$(CLR_RESET)      - Tail live logs from CrowdSec container"
+	@echo -e "  $(CLR_GREEN)make logs-size$(CLR_RESET)          - Show disk usage of the access log and container logs"
 	@echo -e "  $(CLR_GREEN)make restart$(CLR_RESET)            - Restart Traefik containers via Docker Compose"
 	@echo -e "  $(CLR_GREEN)make install-traefik$(CLR_RESET)    - Run complete setup and launch Traefik containers"
 
@@ -79,6 +81,40 @@ setup-certs:
 		touch ./acme.json; \
 		chmod 600 ./acme.json; \
 		echo -e "$(CLR_GREEN)[✔] acme.json created and permissions set to 600.$(CLR_RESET)"; \
+	fi
+
+# 7. Cap Traefik access log growth with a host logrotate rule
+# (container stdout/stderr is capped separately via the 'logging' block in docker-compose.yml)
+setup-logrotate: init-env
+	@LOG_DIR="$$(pwd)/logs"; \
+	MAX_SIZE=$$(grep -E '^TRAEFIK_ACCESS_LOG_MAX_SIZE=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	MAX_SIZE=$${MAX_SIZE:-50M}; \
+	BACKUPS=$$(grep -E '^TRAEFIK_ACCESS_LOG_BACKUPS=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	BACKUPS=$${BACKUPS:-3}; \
+	echo -e "$(CLR_CYAN)[*] Installing logrotate rule for $$LOG_DIR/access.log (size $$MAX_SIZE, keep $$BACKUPS backups)...$(CLR_RESET)"; \
+	if ! command -v logrotate >/dev/null 2>&1; then \
+		echo -e "$(CLR_RED)[!] logrotate is not installed. Install it first: sudo apt install logrotate$(CLR_RESET)"; \
+		exit 1; \
+	fi; \
+	mkdir -p "$$LOG_DIR"; \
+	printf '%s\n' \
+		"# Managed by 'make setup-logrotate' (./Makefile) - do not edit by hand." \
+		"$$LOG_DIR/access.log {" \
+		"    size $$MAX_SIZE" \
+		"    rotate $$BACKUPS" \
+		"    missingok" \
+		"    notifempty" \
+		"    compress" \
+		"    delaycompress" \
+		"    copytruncate" \
+		"}" | sudo tee /etc/logrotate.d/traefik >/dev/null; \
+	if sudo logrotate --debug /etc/logrotate.d/traefik >/dev/null 2>&1; then \
+		echo -e "$(CLR_GREEN)[✔] /etc/logrotate.d/traefik installed and valid (runs daily via cron/systemd timer).$(CLR_RESET)"; \
+		CURRENT=$$(du -h "$$LOG_DIR/access.log" 2>/dev/null | cut -f1); \
+		echo -e "$(CLR_YELLOW)[*] Current access.log size: $${CURRENT:-0}. Run 'sudo logrotate -f /etc/logrotate.d/traefik' to rotate it now.$(CLR_RESET)"; \
+	else \
+		echo -e "$(CLR_RED)[!] logrotate config validation failed. Review /etc/logrotate.d/traefik.$(CLR_RESET)"; \
+		exit 1; \
 	fi
 
 # 1. Dashboard username and password
@@ -423,6 +459,19 @@ logs-crowdsec:
 		sudo docker compose logs -f crowdsec; \
 	else \
 		echo -e "$(CLR_RED)[!] Docker command not found.$(CLR_RESET)"; \
+	fi
+
+# Show how much disk the Traefik access log and container stdout logs use
+logs-size:
+	@echo -e "$(CLR_CYAN)[*] Traefik access log:$(CLR_RESET)"
+	@du -sh ./logs 2>/dev/null || echo "    ./logs not present"
+	@echo -e "$(CLR_CYAN)[*] Container stdout logs (bounded by DOCKER_LOG_MAX_SIZE x DOCKER_LOG_MAX_FILE):$(CLR_RESET)"
+	@if command -v docker >/dev/null 2>&1; then \
+		for c in $$(sudo docker ps -a --format '{{.Names}}' | grep -E '^(traefik|crowdsec|jaeger|prometheus)$$'); do \
+			base=$$(sudo docker inspect --format '{{.LogPath}}' "$$c" 2>/dev/null); \
+			size=$$(sudo du -ch $$base* 2>/dev/null | tail -1 | cut -f1); \
+			printf "    %-12s %s\n" "$$c" "$${size:-n/a}"; \
+		done; \
 	fi
 
 # Detailed CrowdSec Security Report
@@ -860,7 +909,7 @@ check-docker:
 	fi
 
 # End-to-end setup orchestrator
-setup-all: init-env setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-crowdsec setup-metrics setup-tracing report reload-if-running
+setup-all: init-env setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-metrics setup-tracing report reload-if-running
 
 install-traefik: check-docker setup-all
 	@if [ -z "$$(sudo docker compose ps -q traefik 2>/dev/null)" ] && [ -z "$$(sudo docker ps -q -f name=^/traefik$$ 2>/dev/null)" ]; then \
