@@ -1,0 +1,68 @@
+# Checkmk Community in Docker.
+# Only this service is needed: the image creates and starts the "cmk" site on
+# first boot, so there is no separate database or agent container.
+#
+# Run it through the Makefile (make install-checkmk) so the Traefik overlay is
+# selected automatically from .env.
+
+# Shared Docker log rotation (stdout/stderr of the container).
+# Caps disk usage at roughly max-size x max-file (30 MB with defaults).
+x-logging: &default-logging
+  driver: ${DOCKER_LOG_DRIVER:-json-file}
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-3}"
+
+services:
+  checkmk:
+    image: ${CHECKMK_IMAGE:-checkmk/check-mk-community:2.5.0p22}
+    container_name: ${CHECKMK_CONTAINER_NAME:-checkmk}
+    hostname: ${CHECKMK_HOSTNAME:-checkmk}
+    restart: unless-stopped
+    logging: *default-logging
+    # Checkmk (Nagios core) needs a clean shutdown, give it time to finish.
+    stop_grace_period: 2m
+
+    environment:
+      # Initial password of the cmkadmin user. Only used when the site is
+      # created; change it later with 'make password'.
+      CMK_PASSWORD: ${CHECKMK_ADMIN_PASSWORD:?CHECKMK_ADMIN_PASSWORD is empty - run 'make setup-password'}
+      # Name of the site inside the container. Do not change it after the first
+      # start: the data stays under the original site name.
+      CMK_SITE_ID: ${CHECKMK_SITE_ID:-cmk}
+      TZ: ${TZ:-UTC}
+      # "on" also exposes Livestatus over TCP (only needed for distributed
+      # monitoring or external Livestatus clients).
+      CMK_LIVESTATUS_TCP: ${CHECKMK_LIVESTATUS_TCP:-off}
+      # SMTP relay (without authentication) used to send notifications.
+      MAIL_RELAY_HOST: ${CHECKMK_MAIL_RELAY_HOST:-}
+
+    volumes:
+      # All site data: configuration, RRD metrics, logs, backups created inside
+      # the site. This is the only thing that must survive the container.
+      - checkmk-sites:/omd/sites
+
+    tmpfs:
+      # The site's tmp directory is held in RAM for performance.
+      # uid/gid 1000 is the site user inside the image.
+      - /opt/omd/sites/${CHECKMK_SITE_ID:-cmk}/tmp:uid=1000,gid=1000
+
+    ports:
+      # Web UI. Listens on 5000 inside the container. Bound to localhost by
+      # default; Traefik reaches it directly over the Docker network.
+      - "${CHECKMK_WEB_BIND:-127.0.0.1}:${CHECKMK_WEB_PORT:-8080}:5000"
+      # Agent Receiver: TLS registration of the Checkmk agent (port 8000).
+      # Monitored hosts must be able to reach this port.
+      - "${CHECKMK_AGENT_RECEIVER_BIND:-0.0.0.0}:${CHECKMK_AGENT_RECEIVER_PORT:-8000}:8000"
+
+    healthcheck:
+      # The site's Apache listens on 5000 once it is up.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # First start creates and starts the site, which takes a few minutes.
+      start_period: 5m
+
+volumes:
+  checkmk-sites:
