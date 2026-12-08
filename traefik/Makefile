@@ -1,6 +1,6 @@
 SHELL = /bin/bash
 
-.PHONY: help check-docker setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec logs-size install-traefik restart reload-if-running
+.PHONY: help check-docker check-captcha setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec logs-size install-traefik restart reload-if-running
 
 # Color definitions
 CLR_RESET   = \033[0m
@@ -356,7 +356,12 @@ setup-captcha: init-env
 	fi; \
 	cap_prov=$$(grep -E '^CROWDSEC_CAPTCHA_PROVIDER=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	cap_site=$$(grep -E '^CROWDSEC_CAPTCHA_SITE_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
-	if [ -n "$$cap_prov" ] && [ -n "$$cap_site" ]; then \
+	cap_secret=$$(grep -E '^CROWDSEC_CAPTCHA_SECRET_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	if [ -n "$$cap_prov" ] && { [ -z "$$cap_site" ] || [ -z "$$cap_secret" ]; }; then \
+		echo -e "$(CLR_RED)[!] Captcha provider '$$cap_prov' is missing its site or secret key.$(CLR_RESET)"; \
+		echo -e "$(CLR_YELLOW)[*] The challenge page would load but never accept a visitor. Reconfiguring...$(CLR_RESET)"; \
+	fi; \
+	if [ -n "$$cap_prov" ] && [ -n "$$cap_site" ] && [ -n "$$cap_secret" ]; then \
 		echo -e "$(CLR_GREEN)[✔] CrowdSec Captcha already configured (Provider: $$cap_prov).$(CLR_RESET)"; \
 		read -p "Do you want to reconfigure Captcha remediation? [y/N]: " reconf_cap </dev/tty; \
 		if [ "$$reconf_cap" != "y" ] && [ "$$reconf_cap" != "Y" ]; then \
@@ -397,6 +402,25 @@ setup-captcha: init-env
 		printf "name: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 4h\non_success: break\n" > ./crowdsec/profiles.yaml; \
 		echo -e "$(CLR_YELLOW)[✔] Captcha skipped/disabled (CrowdSec will enforce HTTP 403 Ban remediation).$(CLR_RESET)"; \
 	else \
+		validate_url=""; \
+		case "$$selected_prov" in \
+			turnstile) validate_url="https://challenges.cloudflare.com/turnstile/v0/siteverify" ;; \
+			hcaptcha) validate_url="https://api.hcaptcha.com/siteverify" ;; \
+			recaptcha) validate_url="https://www.google.com/recaptcha/api/siteverify" ;; \
+		esac; \
+		if [ -n "$$validate_url" ] && command -v curl >/dev/null 2>&1; then \
+			echo -e "$(CLR_CYAN)[*] Checking that the secret key belongs to the site key...$(CLR_RESET)"; \
+			verify_resp=$$(curl --disable -sS -m 10 -X POST "$$validate_url" --data-urlencode "secret=$$secret_key" --data-urlencode "response=XXXX.DUMMY.TOKEN.XXXX" 2>/dev/null); \
+			if echo "$$verify_resp" | grep -qE '(invalid|missing)-input-secret'; then \
+				echo -e "$(CLR_RED)[!] $$selected_prov rejected the secret key for this site key.$(CLR_RESET)"; \
+				echo -e "$(CLR_YELLOW)[*] Every visitor would loop on an unsolvable challenge. Nothing was saved; re-run 'make setup-captcha'.$(CLR_RESET)"; \
+				exit 1; \
+			elif echo "$$verify_resp" | grep -q 'invalid-input-response'; then \
+				echo -e "$(CLR_GREEN)[✔] Keys accepted by $$selected_prov (test token rejected as expected).$(CLR_RESET)"; \
+			else \
+				echo -e "$(CLR_YELLOW)[!] Could not confirm the keys with $$selected_prov (no answer or unexpected reply). Continuing.$(CLR_RESET)"; \
+			fi; \
+		fi; \
 		read -p "Enter Captcha grace period in seconds [default 1800 (30m)]: " grace_sec </dev/tty; \
 		grace_sec=$${grace_sec:-1800}; \
 		echo "Select CrowdSec remediation profile mode:"; \
@@ -827,6 +851,7 @@ report: init-env
 	CS_KEY=$$(grep -E '^CROWDSEC_BOUNCER_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	CAP_PROV=$$(grep -E '^CROWDSEC_CAPTCHA_PROVIDER=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	CAP_SITE=$$(grep -E '^CROWDSEC_CAPTCHA_SITE_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	CAP_SECRET=$$(grep -E '^CROWDSEC_CAPTCHA_SECRET_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	MT_ENABLED=$$(grep -E '^METRICS_ENABLED=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	TR_ENABLED=$$(grep -E '^TRACING_ENABLED=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
 	TR_RATE=$$(grep -E '^TRAEFIK_TRACING_SAMPLE_RATE=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
@@ -840,7 +865,7 @@ report: init-env
 	[ -z "$$DOM_SET" ] || [ "$$DOM_SET" = "traefik.example.com" ] && DOM_STATUS="Default (traefik.example.com)" || DOM_STATUS="$$DOM_SET"; \
 	[ "$$RES_SET" = "cloudflare_resolver" ] && RES_STATUS="Cloudflare DNS-01" || RES_STATUS="Let's Encrypt HTTP-01"; \
 	[ "$$CS_ENABLED" = "true" ] && [ -n "$$CS_KEY" ] && CS_STATUS="Enabled" || CS_STATUS="Disabled"; \
-	[ -n "$$CAP_PROV" ] && [ -n "$$CAP_SITE" ] && CAP_STATUS="Enabled ($$CAP_PROV)" || CAP_STATUS="Disabled (Ban only)"; \
+	[ -n "$$CAP_PROV" ] && [ -n "$$CAP_SITE" ] && [ -n "$$CAP_SECRET" ] && CAP_STATUS="Enabled ($$CAP_PROV)" || { if [ -n "$$CAP_PROV" ]; then CAP_STATUS="Incomplete (missing site/secret key)"; else CAP_STATUS="Disabled (Ban only)"; fi; }; \
 	CS_SCOPE="Per-Service"; \
 	grep -q '^[[:space:]]*- "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"' docker-compose.yml 2>/dev/null && CS_SCOPE="All Endpoints (Global)"; \
 	CS_RUNNING="Stopped"; \
@@ -895,7 +920,7 @@ reload-if-running:
 	fi
 
 # Explicit manual restart target
-restart: check-docker
+restart: check-docker check-captcha
 	@echo -e "$(CLR_YELLOW)[*] Restarting Traefik...$(CLR_RESET)"
 	sudo docker compose up -d --force-recreate
 	@echo -e "$(CLR_GREEN)[✔] Traefik restarted successfully.$(CLR_RESET)"
@@ -908,10 +933,24 @@ check-docker:
 		exit 1; \
 	fi
 
+# Refuse to start containers with a captcha provider that cannot validate a token.
+# Traefik accepts the plugin config either way, so a missing key only shows up as a
+# challenge page that reloads forever for every visitor with a captcha decision.
+check-captcha: init-env
+	@cap_prov=$$(grep -E '^CROWDSEC_CAPTCHA_PROVIDER=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	cap_site=$$(grep -E '^CROWDSEC_CAPTCHA_SITE_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	cap_secret=$$(grep -E '^CROWDSEC_CAPTCHA_SECRET_KEY=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	if [ -n "$$cap_prov" ] && { [ -z "$$cap_site" ] || [ -z "$$cap_secret" ]; }; then \
+		echo -e "$(CLR_RED)[!] CROWDSEC_CAPTCHA_PROVIDER=$$cap_prov is missing its site key or secret key.$(CLR_RESET)"; \
+		echo -e "$(CLR_YELLOW)[*] Visitors with a captcha decision would loop on an unsolvable challenge page.$(CLR_RESET)"; \
+		echo -e "$(CLR_YELLOW)[*] Run 'make setup-captcha' to finish the keys, or blank CROWDSEC_CAPTCHA_PROVIDER to use ban only.$(CLR_RESET)"; \
+		exit 1; \
+	fi
+
 # End-to-end setup orchestrator
 setup-all: init-env setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-metrics setup-tracing report reload-if-running
 
-install-traefik: check-docker setup-all
+install-traefik: check-docker setup-all check-captcha
 	@if [ -z "$$(sudo docker compose ps -q traefik 2>/dev/null)" ] && [ -z "$$(sudo docker ps -q -f name=^/traefik$$ 2>/dev/null)" ]; then \
 		echo -e "$(CLR_GREEN)[*] Starting Traefik via Docker Compose...$(CLR_RESET)"; \
 		sudo docker compose up -d; \

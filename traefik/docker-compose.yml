@@ -151,7 +151,7 @@ services:
       - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.captchasitekey=${CROWDSEC_CAPTCHA_SITE_KEY:-}"
       - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.captchasecretkey=${CROWDSEC_CAPTCHA_SECRET_KEY:-}"
       - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.captchagraceperiodseconds=${CROWDSEC_CAPTCHA_GRACE_PERIOD:-1800}"
-      - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.captchahtmlfilepath=/captcha.html"
+      - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.captchafilepath=/captcha.html"
 
       # Authentication Middleware (Basic Auth from .env)
       - "traefik.http.middlewares.dashboard-auth.basicauth.users=${TRAEFIK_BASIC_AUTH_USERS}"

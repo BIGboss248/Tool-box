@@ -158,6 +158,42 @@ Choose one of the 3 supported providers:
 3. Add your domain(s) and submit.
 4. Copy the **Site Key** and **Secret Key**.
 
+#### Turnstile notes for this stack
+
+The widget already provisioned for this repo is **`meetjamali.com (Spin)`**, site
+key `0x4AAAAAAGltKdLeCcFHYI9M`, managed mode, domains `meetjamali.com`,
+`localhost`, `127.0.0.1`. A Turnstile widget only renders on the hostnames in its
+domain list, so on any other VPS either add that hostname to the widget or create
+a new one.
+
+Traefik serves `./crowdsec/captcha.html` (byte-identical to the plugin's upstream
+template). The plugin fills three placeholders:
+
+| Template value | Turnstile value |
+|---|---|
+| `{{ .FrontendJS }}` | `https://challenges.cloudflare.com/turnstile/v0/api.js` |
+| `{{ .FrontendKey }}` | `cf-turnstile` (the widget's CSS class) |
+| `{{ .SiteKey }}` | your site key |
+
+On submit, the plugin posts the form's `cf-turnstile-response` field to
+`https://challenges.cloudflare.com/turnstile/v0/siteverify` with your secret and
+accepts the visitor when Cloudflare answers `success: true`. The plugin does not
+pin the token's `action` or `hostname` and does not forward the visitor IP, so the
+widget's domain list is the only place a wrong hostname is caught.
+
+Two mistakes produce a challenge page that can never be solved instead of an
+error:
+
+1. **Deployment hostname missing from the widget** — the widget renders a
+   connection error.
+2. **Site key set without a secret key** — siteverify rejects every token.
+
+`make setup-captcha` asks the provider whether the secret key belongs to the site
+key before saving and aborts on `invalid-input-secret`, writes provider, site key,
+and secret key together, `make report` shows a half configured captcha as
+`Incomplete`, and `make restart` / `make install-traefik` refuse to start with a
+half configured captcha.
+
 ---
 
 ### Step 2: Configure Captcha (Interactive or Manual)
