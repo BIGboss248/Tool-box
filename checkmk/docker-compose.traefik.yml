@@ -1,0 +1,38 @@
+# Optional overlay: publish Checkmk through the existing Traefik stack.
+#
+# The Makefile adds this file automatically when CHECKMK_TRAEFIK_ENABLE=true
+# (set by 'make setup-domain'). Keep port 8000 published either way: agent TLS
+# registration does not go through Traefik.
+
+services:
+  checkmk:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${DOCKER_NETWORK:-my_network}"
+
+      # HTTPS router for the Checkmk UI.
+      - "traefik.http.routers.checkmk.entrypoints=websecure"
+      - "traefik.http.routers.checkmk.rule=Host(`${CHECKMK_DOMAIN}`)"
+      - "traefik.http.routers.checkmk.tls=true"
+      - "traefik.http.routers.checkmk.tls.certresolver=${CHECKMK_CERTRESOLVER:-myresolver}"
+      - "traefik.http.routers.checkmk.middlewares=checkmk-proto,checkmk-root"
+      - "traefik.http.services.checkmk.loadbalancer.server.port=5000"
+
+      # Checkmk accepts only exactly "http" or "https" in X-Forwarded-Proto.
+      # Behind Cloudflare, Traefik can otherwise forward a combined value such
+      # as "https,wss", which the Checkmk GUI answers with HTTP 400.
+      - "traefik.http.middlewares.checkmk-proto.headers.customrequestheaders.X-Forwarded-Proto=https"
+
+      # Send https://checkmk.example.com/ to the site path /cmk/.
+      - "traefik.http.middlewares.checkmk-root.redirectregex.regex=^https?://([^/]+)/?$$"
+      - "traefik.http.middlewares.checkmk-root.redirectregex.replacement=https://$${1}/${CHECKMK_SITE_ID:-cmk}/"
+      - "traefik.http.middlewares.checkmk-root.redirectregex.permanent=true"
+
+    networks:
+      - my_network
+
+networks:
+  # Created and owned by the Traefik stack. It must exist before Checkmk starts.
+  my_network:
+    name: ${DOCKER_NETWORK:-my_network}
+    external: true

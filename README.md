@@ -71,6 +71,7 @@ Dashboards, telemetry collection, server metrics, and uptime monitoring.
 | Stack / Tool | Primary Services & Images | Description |
 | :--- | :--- | :--- |
 | [cAdvisor](./cadvisor/) | `gcr.io/cadvisor/cadvisor` | Container resource usage and performance analysis tool (CPU, memory, filesystem, network) by Google. |
+| [Checkmk](./checkmk/) | `checkmk/check-mk-community` | Full IT infrastructure monitoring platform with agent/SNMP checks, alerts, dashboards, and a REST API; optional Traefik HTTPS with a Makefile-driven setup. |
 | [Deunhealth](./deunhealth/) | `qmcgaw/deunhealth` | Lightweight Docker daemon utility that monitors containers and automatically restarts any that become unhealthy. |
 | [Grafana](./grafana/) | `grafana/grafana-oss` | Multi-source visualization and metrics dashboard for Prometheus, Zabbix, PostgreSQL, and log streams. |
 | [Orb](./orb/) | `orbforge/orb` | Dynamic edge observability platform and fleet telemetry agent for network traffic inspection. |
