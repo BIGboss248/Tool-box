@@ -28,6 +28,10 @@ The dashboard is exposed via HTTPS with Basic Authentication (never exposed unau
   `websecure` entrypoint applies it with `default@file`, so every router that
   sets `tls=true` inherits it. For a truly direct-origin setup, also uncomment
   `sniStrict: true`.
+- **HTTPS read timeout**: `TRAEFIK_WEBSECURE_READ_TIMEOUT` defaults to `0s` so
+  Arcane gRPC tunnels stay open, which also removes slowloris (partial-request)
+  protection from every HTTPS route. Set a finite value such as `60s` on a host
+  that does not need long-lived tunnels.
 - **Response headers**: the `security-headers` middleware (HSTS, nosniff,
   referrer policy, permissions policy, COOP, CORP, `X-Permitted-Cross-Domain-Policies`,
   `frame-ancestors`) is attached to the dashboard. Attach it to an application
@@ -150,8 +154,9 @@ The Makefile includes individual idempotent setup targets as well as an automate
 | `make disable-tracing` | Disables OpenTelemetry Tracing, comments out `--tracing.*` flags, and stops the Jaeger container. |
 | `make report` | Displays an ASCII colored status box of all configurations, Captcha status, Tracing status, scopes, and system states. |
 | `make crowdsec-report`| Displays a detailed CrowdSec report (registered bouncers, active bans/captchas, metrics). |
+| `make verify-crowdsec` | Exits non-zero when CrowdSec is enabled but no application router references `crowdsec-bouncer@docker` (the "enabled but unprotected" case). |
 | `make crowdsec-bans`  | Displays active CrowdSec IP bans & captcha decisions (alias: `make bans`). |
-| `make captcha-test`   | Adds a test 4-hour `captcha` decision for an IP (`make captcha-test IP=x.x.x.x`). |
+| `make captcha-test`   | Adds a test 10-minute `captcha` decision for an IP (`make captcha-test IP=x.x.x.x`). |
 | `make crowdsec-unban` | Removes active ban/captcha decisions for an IP interactively or via `make crowdsec-unban IP=x.x.x.x` (alias: `make unban`). |
 | `make logs-crowdsec` | Follows live logs from the CrowdSec container. |
 | `make logs-size` | Prints disk usage of `./logs` and of the Docker stdout logs of every container. |
@@ -168,11 +173,37 @@ CrowdSec is integrated using the [CrowdSec Bouncer Traefik Plugin](https://plugi
   - The bouncer plugin runs in **stream mode** inside Traefik (`updatemaxfailure=-1`, `streamstartupblock=false`), syncing decisions every 60s into an in-memory cache with zero latency overhead on HTTP requests.
   - `./crowdsec/ban.html` is mounted into the Traefik container at `/ban.html:ro` (`banfilepath=/ban.html`), so banned visitors receive a styled **CrowdSec Access Forbidden** HTML page (displaying `{{ .ClientIP }}` and `{{ .RemediationReason }}`) along with `HTTP 403` instead of a blank browser error page.
 - **Enable on Running Instance**: Run `make setup-crowdsec`.
-- **Protect All Endpoints (Zero Labels)**: Run `make enable-crowdsec-all` to protect all services routed via port 443 automatically.
-- **Per-Service Mode**: Run `make disable-crowdsec-all` to only protect services explicitly labeled with `crowdsec-bouncer@docker`.
+- **Per-Service Mode (default)**: protection exists only on routers that list `crowdsec-bouncer@docker` in their labels. The engine can be detecting and deciding while nothing is blocked; run `make verify-crowdsec` after a deploy to prove that at least one application router references the middleware.
+- **Protect All Endpoints (Zero Labels)**: Run `make enable-crowdsec-all` to protect all services routed via port 443 automatically. An entrypoint middleware cannot be bypassed per path, so a decision also blocks payment and callback paths (`/wc-api`, `/checkout`, `/wp-json/wc/store`, `/wp-cron.php`, `?wc-ajax=`). Do not use it for a store; re-check those paths after enabling.
+- **Per-Service Switch**: Run `make disable-crowdsec-all` to go back to explicit router labels.
 - **Detailed Security Report**: Run `make crowdsec-report` to view active bans/captchas, bouncer status, and parsed metrics.
 - **Live Logs**: Run `make logs-crowdsec` to monitor the CrowdSec engine.
 - **Disable Anytime**: Run `make disable-crowdsec`.
+
+### Verify enforcement after a deploy
+
+CrowdSec can be enabled, detecting, and deciding while no request is blocked: in
+per-service mode the bouncer runs only on routers whose labels list
+`crowdsec-bouncer@docker`. Check the engine, the bouncer registration, and the
+router attachment separately:
+
+```bash
+make crowdsec-bans        # decisions exist
+make crowdsec-report      # the TRAEFIK bouncer is registered and pulling
+make verify-crowdsec      # at least one application router references it
+```
+
+`make verify-crowdsec` exits non-zero with `no application router references
+crowdsec-bouncer@docker` when the app stack was started without the bouncer
+labels. That is the state where `make report` still says "Enabled" and the shop
+stays reachable to a banned address.
+
+The bouncer middleware is defined by the Traefik container's own labels, so a
+Traefik recreate can briefly log `middleware "crowdsec-bouncer@docker" does not
+exist` for application routers it has not re-read yet. If `make verify-crowdsec`
+reports zero routers right after a restart, wait for the next Docker event and
+run it again; if it stays at zero, the application routers really are missing the
+label.
 
 ---
 
@@ -205,11 +236,12 @@ Choose one of the 3 supported providers:
 
 #### Turnstile notes for this stack
 
-The widget already provisioned for this repo is **`meetjamali.com (Spin)`**, site
-key `0x4AAAAAAGltKdLeCcFHYI9M`, managed mode, domains `meetjamali.com`,
-`localhost`, `127.0.0.1`. A Turnstile widget only renders on the hostnames in its
-domain list, so on any other VPS either add that hostname to the widget or create
-a new one.
+The site key is whatever `CROWDSEC_CAPTCHA_SITE_KEY` holds in your `.env`; read it
+from there instead of assuming a default. A Turnstile widget only renders on the
+hostnames in its domain list, so add every public hostname visitors use (for
+example `shop.example.com`, not only the apex) or create a dedicated widget.
+`localhost` and `127.0.0.1` belong there only for local testing. A widget changed
+in the Cloudflare dashboard does not update `.env`; update both together.
 
 Traefik serves `./crowdsec/captcha.html` (byte-identical to the plugin's upstream
 template). The plugin fills three placeholders:
@@ -259,8 +291,8 @@ You will be prompted for:
 2. **Site Key & Secret Key**: Paste the keys from Step 1.
 3. **Grace Period**: How long (in seconds) a user can browse after solving a Captcha before being re-challenged if their decision is still active (default: `1800` = 30 minutes).
 4. **CrowdSec Remediation Profile Mode**:
-   - `1) Mixed (Recommended)`: Writes `./crowdsec/profiles.yaml` so the **first 3 HTTP scenario alerts within 24 hours** receive a `4h` **`captcha`** challenge, and **4+ alerts** (or non-HTTP scenarios) escalate to a `4h` **`ban`**.
-   - `2) Captcha-only`: Copies `./crowdsec/profiles_captcha_only.yaml` to `./crowdsec/profiles.yaml` so all HTTP scenario alerts trigger a `captcha` challenge.
+   - `1) Mixed (Recommended)`: Writes `./crowdsec/profiles.yaml` so HTTP scenario alerts receive a `10m` **`captcha`** challenge; non-HTTP scenarios (SSH, Linux) get a `10m` **`ban`**. There is no 24-hour escalation: a decision is keyed on one client IP, and on CGNAT or a mobile carrier that address is shared by many people.
+   - `2) Captcha-only`: Copies `./crowdsec/profiles_captcha_only.yaml` to `./crowdsec/profiles.yaml` so all HTTP scenario alerts trigger a `10m` `captcha` challenge.
 
 `make setup-captcha` automatically ensures `./crowdsec/captcha.html` is downloaded, saves the settings to `.env`, and recreates Traefik/CrowdSec if running.
 

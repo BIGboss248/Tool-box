@@ -1,6 +1,6 @@
 SHELL = /bin/bash
 
-.PHONY: help check-docker check-captcha setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec logs-size install-traefik restart reload-if-running
+.PHONY: help check-docker check-captcha verify-crowdsec setup-all setup-firewall setup-certs setup-auth setup-acme setup-cloudflare setup-dashboard setup-logrotate setup-crowdsec setup-captcha disable-crowdsec enable-crowdsec enable-crowdsec-all disable-crowdsec-all enable-crowdsec-global disable-crowdsec-global setup-tracing enable-tracing disable-tracing setup-metrics enable-metrics disable-metrics report crowdsec-report cs-report crowdsec-bans bans cs-bans crowdsec-decisions crowdsec-captcha-test captcha-test crowdsec-unban unban logs-crowdsec logs-size install-traefik restart reload-if-running
 
 # Color definitions
 CLR_RESET   = \033[0m
@@ -34,6 +34,7 @@ help:
 	@echo -e "  $(CLR_GREEN)make disable-tracing$(CLR_RESET)    - Disable OpenTelemetry Tracing & stop Jaeger container"
 	@echo -e "  $(CLR_GREEN)make report$(CLR_RESET)             - Display colored summary box of current Traefik configuration"
 	@echo -e "  $(CLR_GREEN)make crowdsec-report$(CLR_RESET)    - Display detailed CrowdSec report (bouncers, active bans, metrics)"
+	@echo -e "  $(CLR_GREEN)make verify-crowdsec$(CLR_RESET)    - Fail if CrowdSec is enabled but no application router references the bouncer"
 	@echo -e "  $(CLR_GREEN)make crowdsec-bans$(CLR_RESET)      - View active CrowdSec IP bans & captcha decisions (alias: make bans)"
 	@echo -e "  $(CLR_GREEN)make captcha-test$(CLR_RESET)       - Trigger a test Captcha challenge for an IP (make captcha-test IP=x.x.x.x)"
 	@echo -e "  $(CLR_GREEN)make crowdsec-unban$(CLR_RESET)     - Remove ban/captcha decisions for an IP (make crowdsec-unban IP=x.x.x.x)"
@@ -276,7 +277,8 @@ setup-crowdsec: init-env
 			echo -e "$(CLR_GREEN)[✔] Using provided Bouncer API Key.$(CLR_RESET)"; \
 		fi; \
 	fi; \
-	read -p "Protect ALL endpoints/services globally via websecure entrypoint? [y/N, default N]: " global_cs </dev/tty; \
+	echo -e "$(CLR_YELLOW)[!] Global mode runs the bouncer on the entrypoint, so a decision also blocks paths that must stay public: /wc-api, /checkout, /wp-json/wc/store, ?wc-ajax=. Keep per-service mode for stores and other callback-driven apps.$(CLR_RESET)"; \
+	read -p "Protect ALL endpoints globally via websecure entrypoint? [y/N, default N]: " global_cs </dev/tty; \
 	if [ "$$global_cs" = "y" ] || [ "$$global_cs" = "Y" ]; then \
 		sed -i -E 's|^[[:space:]]*#[[:space:]]*- "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"|      - "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"|' docker-compose.yml; \
 		echo -e "$(CLR_GREEN)[✔] Global protection enabled on websecure entrypoint.$(CLR_RESET)"; \
@@ -447,6 +449,7 @@ setup-captcha: init-env
 # Enable CrowdSec middleware globally for all endpoints on websecure entrypoint
 enable-crowdsec-all: init-env
 	@echo -e "$(CLR_YELLOW)[*] Enabling CrowdSec middleware globally for all websecure endpoints...$(CLR_RESET)"
+	@echo -e "$(CLR_RED)[!] Entrypoint scope cannot be bypassed per path: a decision also blocks /wc-api, /checkout, /wp-json/wc/store, /wp-cron.php and ?wc-ajax=. Verify payment callbacks after enabling.$(CLR_RESET)"
 	@if grep -q '^[[:space:]]*- "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"' docker-compose.yml; then \
 		echo -e "$(CLR_GREEN)[✔] Global CrowdSec entrypoint middleware is already active.$(CLR_RESET)"; \
 	else \
@@ -476,6 +479,38 @@ disable-crowdsec-all: init-env
 	fi
 
 disable-crowdsec-global: disable-crowdsec-all
+
+# Assert CrowdSec is actually enforcing, not merely enabled in .env.
+#
+# In per-service mode the report says "Enabled" from .env alone, but protection
+# exists only on routers that list crowdsec-bouncer@docker. A stack started
+# without the app-side overlay therefore looks healthy while nothing is blocked.
+# This target exits non-zero when the engine is enabled and no application
+# router references the middleware.
+verify-crowdsec: init-env
+	@cs_enabled=$$(grep -E '^CROWDSEC_ENABLED=' .env 2>/dev/null | cut -d '=' -f2- | tr -d '[:space:]'); \
+	if [ "$$cs_enabled" != "true" ]; then \
+		echo -e "$(CLR_YELLOW)[*] CrowdSec is disabled; nothing to verify.$(CLR_RESET)"; \
+		exit 0; \
+	fi; \
+	if grep -q '^[[:space:]]*- "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"' docker-compose.yml 2>/dev/null; then \
+		echo -e "$(CLR_GREEN)[✔] CrowdSec is attached to the websecure entrypoint (global scope).$(CLR_RESET)"; \
+		exit 0; \
+	fi; \
+	if ! command -v docker >/dev/null 2>&1; then \
+		echo -e "$(CLR_RED)[!] Docker is not available; cannot verify router labels.$(CLR_RESET)"; \
+		exit 1; \
+	fi; \
+	count=$$(for c in $$(sudo docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | awk '$$2 != "traefik" {print $$1}'); do \
+		sudo docker inspect "$$c" --format '{{range $$k, $$v := .Config.Labels}}{{$$k}}={{$$v}};{{end}}' 2>/dev/null | tr ';' '\n'; \
+	done | grep -cE '^traefik\.http\.routers\.[^.]+\.middlewares=.*crowdsec-bouncer' || true); \
+	if [ "$${count:-0}" -eq 0 ]; then \
+		echo -e "$(CLR_RED)[!] CrowdSec is enabled but no application router references crowdsec-bouncer@docker.$(CLR_RESET)"; \
+		echo -e "$(CLR_YELLOW)[*] Engine decisions are logged and expire without ever blocking a request.$(CLR_RESET)"; \
+		echo -e "$(CLR_YELLOW)[*] Add the middleware to the routers that need it, or run 'make enable-crowdsec-all' after reading the callback warning.$(CLR_RESET)"; \
+		exit 1; \
+	fi; \
+	echo -e "$(CLR_GREEN)[✔] CrowdSec is attached to $$count application router(s).$(CLR_RESET)"
 
 # Tail live logs from CrowdSec container
 logs-crowdsec:
@@ -557,14 +592,14 @@ crowdsec-captcha-test: init-env
 	fi
 	@target_ip="$(IP)"; \
 	if [ -z "$$target_ip" ]; then \
-		read -p "Enter IP address to challenge with Captcha (4h): " target_ip </dev/tty; \
+		read -p "Enter IP address to challenge with Captcha (10m): " target_ip </dev/tty; \
 	fi; \
 	if [ -z "$$target_ip" ]; then \
 		echo -e "$(CLR_RED)[!] No IP address specified.$(CLR_RESET)"; \
 		exit 1; \
 	fi; \
-	echo -e "$(CLR_YELLOW)[*] Adding 4h Captcha decision for IP $$target_ip...$(CLR_RESET)"; \
-	if sudo docker exec crowdsec cscli decisions add --ip "$$target_ip" -d 4h --type captcha; then \
+	echo -e "$(CLR_YELLOW)[*] Adding 10m Captcha decision for IP $$target_ip...$(CLR_RESET)"; \
+	if sudo docker exec crowdsec cscli decisions add --ip "$$target_ip" -d 10m --type captcha; then \
 		echo -e "$(CLR_GREEN)[✔] Captcha decision added for $$target_ip (note: if $$target_ip is in clientTrustedIPs, remove it from clientTrustedIPs to test).$(CLR_RESET)"; \
 	else \
 		echo -e "$(CLR_RED)[!] Failed to add Captcha decision for IP $$target_ip.$(CLR_RESET)"; \
@@ -866,8 +901,15 @@ report: init-env
 	[ "$$RES_SET" = "cloudflare_resolver" ] && RES_STATUS="Cloudflare DNS-01" || RES_STATUS="Let's Encrypt HTTP-01"; \
 	[ "$$CS_ENABLED" = "true" ] && [ -n "$$CS_KEY" ] && CS_STATUS="Enabled" || CS_STATUS="Disabled"; \
 	[ -n "$$CAP_PROV" ] && [ -n "$$CAP_SITE" ] && [ -n "$$CAP_SECRET" ] && CAP_STATUS="Enabled ($$CAP_PROV)" || { if [ -n "$$CAP_PROV" ]; then CAP_STATUS="Incomplete (missing site/secret key)"; else CAP_STATUS="Disabled (Ban only)"; fi; }; \
+	CS_ROUTERS=0; \
+	if command -v docker >/dev/null 2>&1; then \
+		CS_ROUTERS=$$(for c in $$(sudo docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | awk '$$2 != "traefik" {print $$1}'); do sudo docker inspect "$$c" --format '{{range $$k, $$v := .Config.Labels}}{{$$k}}={{$$v}};{{end}}' 2>/dev/null | tr ';' '\n'; done | grep -cE '^traefik\.http\.routers\.[^.]+\.middlewares=.*crowdsec-bouncer' || true); \
+	fi; \
 	CS_SCOPE="Per-Service"; \
 	grep -q '^[[:space:]]*- "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@docker"' docker-compose.yml 2>/dev/null && CS_SCOPE="All Endpoints (Global)"; \
+	if [ "$$CS_SCOPE" = "Per-Service" ]; then \
+		if [ "$${CS_ROUTERS:-0}" -gt 0 ]; then CS_SCOPE="Per-Service ($$CS_ROUTERS routers)"; else CS_SCOPE="Per-Service (none attached)"; fi; \
+	fi; \
 	CS_RUNNING="Stopped"; \
 	command -v docker >/dev/null 2>&1 && [ -n "$$(sudo docker compose ps -q crowdsec 2>/dev/null || sudo docker ps -q -f name=^/crowdsec$$ 2>/dev/null)" ] && CS_RUNNING="Running"; \
 	if [ "$$MT_ENABLED" = "true" ]; then \
@@ -924,6 +966,7 @@ restart: check-docker check-captcha
 	@echo -e "$(CLR_YELLOW)[*] Restarting Traefik...$(CLR_RESET)"
 	sudo docker compose up -d --force-recreate
 	@echo -e "$(CLR_GREEN)[✔] Traefik restarted successfully.$(CLR_RESET)"
+	@$(MAKE) --no-print-directory verify-crowdsec
 
 # Docker availability verification
 check-docker:

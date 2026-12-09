@@ -10,7 +10,9 @@ x-logging: &default-logging
 
 services:
   traefik:
-    image: ${TRAEFIK_IMAGE:-traefik:latest}
+    # Keep the fallback on the same minor the .env.example pins. `latest` on a
+    # host whose .env predates the pin silently upgrades the edge on restart.
+    image: ${TRAEFIK_IMAGE:-traefik:v3.8}
     container_name: traefik
     hostname: traefik
     restart: unless-stopped
@@ -54,8 +56,11 @@ services:
       - "--entrypoints.websecure.address=:443"
       # Minimum TLS 1.2 for every router on websecure (./dynamic/tls.yml).
       - "--entrypoints.websecure.http.tls.options=default@file"
-      # Arcane remote agents: keep long-lived gRPC tunnels open (default read timeout is 60s)
-      - "--entrypoints.websecure.transport.respondingtimeouts.readtimeout=0s"
+      # Arcane remote agents: keep long-lived gRPC tunnels open (default read timeout is 60s).
+      # WARNING: 0s disables the read timeout for every HTTPS route, which removes
+      # slowloris (partial-request) protection there. Set a finite value if the
+      # host does not need long-lived gRPC tunnels.
+      - "--entrypoints.websecure.transport.respondingtimeouts.readtimeout=${TRAEFIK_WEBSECURE_READ_TIMEOUT:-0s}"
       - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
       # Permanent 301 instead of the default 302.
@@ -196,7 +201,7 @@ services:
       - "traefik.http.middlewares.security-headers.headers.contentSecurityPolicy=frame-ancestors 'self'"
 
   crowdsec:
-    image: ${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:latest}
+    image: ${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.3}
     container_name: crowdsec
     hostname: crowdsec
     restart: unless-stopped
