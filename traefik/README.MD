@@ -22,6 +22,51 @@ The dashboard is exposed via HTTPS with Basic Authentication (never exposed unau
 - **Resolver**: Set `TRAEFIK_DASHBOARD_CERTRESOLVER` to `myresolver` (HTTP-01) or `cloudflare_resolver` (DNS-01).
 - **Authentication**: Set `TRAEFIK_BASIC_AUTH_USERS` in `.env` using htpasswd (`htpasswd -nb user password`). Remember to double dollar signs (`$$`) to prevent docker compose interpolation issues.
 
+### Security defaults
+
+- **TLS floor**: `./dynamic/tls.yml` sets `minVersion: VersionTLS12`, and the
+  `websecure` entrypoint applies it with `default@file`, so every router that
+  sets `tls=true` inherits it. For a truly direct-origin setup, also uncomment
+  `sniStrict: true`.
+- **Response headers**: the `security-headers` middleware (HSTS, nosniff,
+  referrer policy, permissions policy, COOP, CORP, `X-Permitted-Cross-Domain-Policies`,
+  `frame-ancestors`) is attached to the dashboard. Attach it to an application
+  router with `security-headers@docker` when the app does not set its own.
+- **Metrics**: keep Prometheus on the internal `metrics` entrypoint (`:8082`,
+  not published). Pointing `--metrics.prometheus.entrypoint` at `websecure`
+  exposes `/metrics` to every visitor.
+- **Captcha-first remediation**: `crowdsec/profiles.yaml` turns HTTP scenarios
+  into a ten-minute captcha, not a four-hour ban. Without a captcha provider the
+  same decision becomes a ten-minute ban.
+- **Container hardening**: `no-new-privileges` is set. Do not add `cap_drop: ALL`
+  unless you also `chown` `acme.json` to root: Traefik reads it as root and
+  needs `CAP_DAC_OVERRIDE` when the file belongs to the deploy user.
+
+### If Cloudflare is in front of the origin
+
+Trusting the Cloudflare ranges for `X-Forwarded-For` is only half the control.
+Two more steps are required, or the CDN can be bypassed by hitting the origin IP
+and per-visitor rate limits key on the CDN edge instead of the visitor:
+
+1. Accept ports 80/443 only from Cloudflare's published ranges. Published
+   container ports are DNAT'd, so filter `DOCKER-USER`, not `INPUT`, and match
+   the public interface so container egress is unaffected:
+
+   ```bash
+   iptables -N CF_ORIGIN
+   for r in $(curl -s https://www.cloudflare.com/ips-v4); do
+     iptables -A CF_ORIGIN -s "$r" -j RETURN
+   done
+   iptables -A CF_ORIGIN -j DROP
+   iptables -I DOCKER-USER 1 -i enp0s6 -p tcp -m multiport --dports 80,443 -j CF_ORIGIN
+   netfilter-persistent save
+   ```
+
+2. Key any Traefik rate limit on the visitor, not the connection:
+   `rateLimit.sourceCriterion.ipStrategy.depth=1`. With `depth=0`, Cloudflare's
+   rotating edge addresses give every request its own bucket.
+
+
 ## Log Retention & Disk Caps
 
 Two independent limits keep logs from filling the disk. Neither needs a manual cleanup job.

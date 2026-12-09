@@ -1,17 +1,30 @@
-name: captcha_remediation
+# CrowdSec remediation policy.
+#
+# Captcha first, ten minutes, never a four-hour whole-site ban.
+#
+# Profiles are evaluated top to bottom and `on_success: break` stops at the
+# first match. The HTTP profile must come first, or a ban profile matching every
+# Ip-scoped alert would shadow it (the previous file had a 4h ban first and a
+# captcha profile that could never run).
+#
+# Ten minutes because the decision is keyed on one client IP, which on CGNAT,
+# mobile carriers and office NAT is shared by many people. A four-hour ban locks
+# a neighbourhood out; ten minutes lets a legitimate visitor retry while a
+# sprayer is re-decided on the next attempt.
+name: http_captcha_first
 filters:
-  - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() contains "http" && GetDecisionsSinceCount(Alert.GetValue(), "24h") <= 3
-## Return a captcha decision the first 3 times within 24 hours before falling back to ban
+  - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() contains "http"
 decisions:
   - type: captcha
-    duration: 4h
+    duration: 10m
 on_success: break
 ---
+# Everything else (SSH brute force, Linux scenarios) stays a ban, still capped
+# at ten minutes so a false positive on an admin IP self-clears.
 name: default_ip_remediation
 filters:
   - Alert.Remediation == true && Alert.GetScope() == "Ip"
 decisions:
   - type: ban
-    duration: 4h
-#duration_expr: "Sprintf('%dh', (GetDecisionsCount(Alert.GetValue()) + 1) * 4)"
+    duration: 10m
 on_success: break

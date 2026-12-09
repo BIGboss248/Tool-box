@@ -15,6 +15,12 @@ services:
     hostname: traefik
     restart: unless-stopped
     logging: *default-logging
+    # Hardening: no privilege escalation. Capabilities are not dropped because
+    # the container runs as root and needs CAP_DAC_OVERRIDE to read an
+    # acme.json owned by the deploy user. If you chown acme.json/logs to root
+    # and want a tighter box, drop ALL and add NET_BIND_SERVICE.
+    security_opt:
+      - no-new-privileges:true
     command:
       # Healthcheck
       - "--ping=true"
@@ -33,13 +39,30 @@ services:
       # Log Level
       - "--log.level=${TRAEFIK_LOG_LEVEL:-INFO}"
 
+      # No product telemetry and no update check on startup.
+      - "--global.checknewversion=false"
+      - "--global.sendanonymoususage=false"
+
+      # Dynamic file provider: TLS defaults live in ./dynamic. Without it there
+      # is no shared TLS floor; a router that only sets tls=true gets Traefik's
+      # default options.
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+
       # Entrypoints
       - "--entrypoints.web.address=:80"
       - "--entrypoints.websecure.address=:443"
+      # Minimum TLS 1.2 for every router on websecure (./dynamic/tls.yml).
+      - "--entrypoints.websecure.http.tls.options=default@file"
       # Arcane remote agents: keep long-lived gRPC tunnels open (default read timeout is 60s)
       - "--entrypoints.websecure.transport.respondingtimeouts.readtimeout=0s"
       - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      # Permanent 301 instead of the default 302.
+      - "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+      # Port 80 only serves the redirect and ACME HTTP-01; a read timeout caps
+      # slow-loris connections there without touching long-lived gRPC on 443.
+      - "--entrypoints.web.transport.respondingtimeouts.readtimeout=30s"
       # Trust Cloudflare Proxies & local Docker/reverse proxies so Traefik logs and uses the client's real IP:
       - "--entrypoints.web.forwardedheaders.trustedips=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32,127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
       - "--entrypoints.websecure.forwardedheaders.trustedips=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32,127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
@@ -102,6 +125,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./acme.json:/acme.json:rw
       - ./logs:/logs:rw
+      - ./dynamic:/etc/traefik/dynamic:ro
       - ./crowdsec/captcha.html:/captcha.html:ro
       - ./crowdsec/ban.html:/ban.html:ro
 
@@ -125,7 +149,7 @@ services:
       - "traefik.http.routers.dashboard.service=api@internal"
       - "traefik.http.routers.dashboard.tls=true"
       - "traefik.http.routers.dashboard.tls.certresolver=${TRAEFIK_DASHBOARD_CERTRESOLVER:-myresolver}"
-      - "traefik.http.routers.dashboard.middlewares=crowdsec-bouncer,dashboard-auth,dashboard-compress"
+      - "traefik.http.routers.dashboard.middlewares=security-headers,crowdsec-bouncer,dashboard-auth,dashboard-compress"
 
       # CrowdSec Bouncer Middleware Definition
       - "traefik.http.middlewares.crowdsec-bouncer.plugin.crowdsec-bouncer.enabled=${CROWDSEC_ENABLED:-false}"
@@ -158,6 +182,18 @@ services:
 
       # Compression Middleware
       - "traefik.http.middlewares.dashboard-compress.compress=true"
+
+      # Baseline response hardening, attached to the dashboard. Any other
+      # router can opt in with `security-headers@docker`; application routers
+      # usually set their own, more specific policy.
+      - "traefik.http.middlewares.security-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.security-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.security-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
+      - "traefik.http.middlewares.security-headers.headers.permissionsPolicy=camera=(), microphone=(), geolocation=()"
+      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.X-Permitted-Cross-Domain-Policies=none"
+      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.Cross-Origin-Opener-Policy=same-origin"
+      - "traefik.http.middlewares.security-headers.headers.customresponseheaders.Cross-Origin-Resource-Policy=same-origin"
+      - "traefik.http.middlewares.security-headers.headers.contentSecurityPolicy=frame-ancestors 'self'"
 
   crowdsec:
     image: ${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:latest}

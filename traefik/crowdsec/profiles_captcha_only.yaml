@@ -1,10 +1,14 @@
-name: captcha_remediation
+# Captcha-only variant, copied over profiles.yaml by `make setup-captcha`.
+#
+# Every HTTP scenario becomes a ten-minute captcha; non-HTTP scenarios (SSH,
+# Linux) keep a ten-minute ban. See profiles.yaml for why ten minutes and why
+# the HTTP profile must come first.
+name: http_captcha_first
 filters:
   - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() contains "http"
-## Any scenario with http in its name will trigger a captcha challenge
 decisions:
   - type: captcha
-    duration: 4h
+    duration: 10m
 on_success: break
 ---
 name: default_ip_remediation
@@ -12,6 +16,5 @@ filters:
   - Alert.Remediation == true && Alert.GetScope() == "Ip"
 decisions:
   - type: ban
-    duration: 4h
-#duration_expr: "Sprintf('%dh', (GetDecisionsCount(Alert.GetValue()) + 1) * 4)"
+    duration: 10m
 on_success: break

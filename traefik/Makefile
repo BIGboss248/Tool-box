@@ -291,7 +291,7 @@ setup-crowdsec: init-env
 		echo -e "$(CLR_GREEN)[✔] Created crowdsec/acquis.yaml for Traefik access log acquisition.$(CLR_RESET)"; \
 	fi; \
 	if [ ! -f ./crowdsec/profiles.yaml ]; then \
-		printf "name: captcha_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\" && Alert.GetScenario() contains \"http\" && GetDecisionsSinceCount(Alert.GetValue(), \"24h\") <= 3\ndecisions:\n  - type: captcha\n    duration: 4h\non_success: break\n---\nname: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 4h\non_success: break\n" > ./crowdsec/profiles.yaml; \
+		printf "name: captcha_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\" && Alert.GetScenario() contains \"http\"\ndecisions:\n  - type: captcha\n    duration: 10m\non_success: break\n---\nname: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 10m\non_success: break\n" > ./crowdsec/profiles.yaml; \
 		echo -e "$(CLR_GREEN)[✔] Created crowdsec/profiles.yaml with Captcha + Ban remediation profiles.$(CLR_RESET)"; \
 	fi; \
 	if [ ! -f ./crowdsec/captcha.html ]; then \
@@ -399,7 +399,7 @@ setup-captcha: init-env
 				echo "$$var=" >> .env; \
 			fi; \
 		done; \
-		printf "name: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 4h\non_success: break\n" > ./crowdsec/profiles.yaml; \
+		printf "name: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 10m\non_success: break\n" > ./crowdsec/profiles.yaml; \
 		echo -e "$(CLR_YELLOW)[✔] Captcha skipped/disabled (CrowdSec will enforce HTTP 403 Ban remediation).$(CLR_RESET)"; \
 	else \
 		validate_url=""; \
@@ -431,7 +431,7 @@ setup-captcha: init-env
 			cp ./crowdsec/profiles_captcha_only.yaml ./crowdsec/profiles.yaml; \
 			echo -e "$(CLR_GREEN)[✔] Activated Captcha-only HTTP profile in crowdsec/profiles.yaml.$(CLR_RESET)"; \
 		else \
-			printf "name: captcha_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\" && Alert.GetScenario() contains \"http\" && GetDecisionsSinceCount(Alert.GetValue(), \"24h\") <= 3\ndecisions:\n  - type: captcha\n    duration: 4h\non_success: break\n---\nname: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 4h\non_success: break\n" > ./crowdsec/profiles.yaml; \
+			printf "name: captcha_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\" && Alert.GetScenario() contains \"http\"\ndecisions:\n  - type: captcha\n    duration: 10m\non_success: break\n---\nname: default_ip_remediation\nfilters:\n  - Alert.Remediation == true && Alert.GetScope() == \"Ip\"\ndecisions:\n  - type: ban\n    duration: 10m\non_success: break\n" > ./crowdsec/profiles.yaml; \
 			echo -e "$(CLR_GREEN)[✔] Activated Mixed (Captcha + Ban) profile in crowdsec/profiles.yaml.$(CLR_RESET)"; \
 		fi; \
 		grep -q '^CROWDSEC_CAPTCHA_PROVIDER=' .env && sed -i -E "s|^CROWDSEC_CAPTCHA_PROVIDER=.*|CROWDSEC_CAPTCHA_PROVIDER=$$selected_prov|" .env || echo "CROWDSEC_CAPTCHA_PROVIDER=$$selected_prov" >> .env; \

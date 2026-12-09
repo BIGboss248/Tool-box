@@ -1,0 +1,11 @@
+# Default TLS options for every router on the websecure entrypoint.
+#
+# The entrypoint references this file with
+#   --entrypoints.websecure.http.tls.options=default@file
+# so a router that only sets `tls=true` still gets a floor.
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      # Opt in per deployment if nothing needs IP-only or legacy access:
+      # sniStrict: true
